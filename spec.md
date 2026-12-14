@@ -398,3 +398,66 @@ ignored.
 |   ``...`` | Declares that columns common to ``LOCAL`` and ``REMOTE`` are being skipped. |
 |   ``:`` | A reordered column. |
 |---
+
+## Worked example: report complete changed records
+
+If an import job needs complete records, read the action and key from
+the diff, then read the record from the original export. The cell
+`6->8` in a modified row describes a change. The updated record has
+the value `8`.
+
+This example uses two inventory exports with the same columns, in
+different orders, and a unique text `ExternalID` in each file. Save the
+[before export](https://spreadsheettoapp.ai/examples/csv-key-comparison/before.csv)
+and the
+[after export](https://spreadsheettoapp.ai/examples/csv-key-comparison/after.csv)
+as `before.csv` and `after.csv`.
+
+```sh
+daff diff --id ExternalID --unordered --context 0 --all-columns \
+  --output changes.csv before.csv after.csv
+```
+
+Use the newer export for additions and updates, and the older export for
+deletions. With a CSV reader that preserves strings, `001` and `1` remain
+different keys. For these exports, the following script writes one JSON
+record per changed row. It stops if the diff reports a schema change or a
+tag outside the expected set.
+
+```python
+import csv
+import json
+
+
+def records_by_id(filename):
+    with open(filename, newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    indexed = {row["ExternalID"]: row for row in rows}
+    if any(not key for key in indexed) or len(indexed) != len(rows):
+        raise ValueError(f"{filename} needs unique, nonempty ExternalID values")
+    return indexed
+
+
+before = records_by_id("before.csv")
+after = records_by_id("after.csv")
+with open("changes.csv", newline="", encoding="utf-8") as file:
+    for row in csv.DictReader(file):
+        action = row["@@"]
+        if action in ("", "..."):
+            continue
+        key = row["ExternalID"]
+        if action == "---":
+            event, record = "removed", before[key]
+        elif action == "+++":
+            event, record = "added", after[key]
+        elif action.endswith("->"):
+            event, record = "modified", after[key]
+        else:
+            raise ValueError(f"Unexpected diff action: {action!r}")
+        print(json.dumps({"event": event, "record": record}))
+```
+
+With Daff 1.4.2 this reports a modified `001` with quantity 8,
+an added `B-71`, and a removed `A-50`. The unchanged `1`, `010`, and
+`10` are absent. This output is a change report for downstream code.
+Use Daff's original diff if you need to apply it as a patch.
